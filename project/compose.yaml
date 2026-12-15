@@ -11,7 +11,7 @@ services:
       S3_MODEL_KEY: ${S3_MODEL_KEY}
       MODEL_PATH: /models/model.joblib
       REDIS_URL: redis://redis:6379/0
-      WORKERS: ${WORKERS:-2}
+      WORKERS: ${WORKERS:-}
     depends_on:
       redis:
         condition: service_healthy

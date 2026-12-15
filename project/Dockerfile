@@ -8,4 +8,4 @@ RUN pip install -r requirements.txt
 COPY app ./app
 
 EXPOSE 8000
-CMD ["sh", "-c", "python -m app.download && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${WORKERS:-2} --timeout-keep-alive 5"]
+CMD ["sh", "-c", "python -m app.download && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${WORKERS:-$(python -c \"import os; print(min(os.cpu_count() or 2, 4))\")} --timeout-keep-alive 5"]

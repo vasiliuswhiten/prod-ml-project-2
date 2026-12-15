@@ -98,11 +98,22 @@ class BotModel:
         lt = _logit(text_prob)[:, None]
         return np.hstack([Fp, lt, _swap(lt)])
 
+    def compile(self):
+        """Готовит быстрые предикторы деревьев (после загрузки весов)."""
+        from .fastgb import FastHGB
+        self._fast_gb = FastHGB(self.gb)
+        self._fast_stack = [FastHGB(m) for m in self.stack]
+        return self
+
     def predict_rows(self, own, oth, Fp):
         p_lr = self.lr.predict(own, oth, Fp)
-        p_gb = self.gb.predict_proba(Fp)[:, 1]
         Xs = self._stack_X(Fp, self.text.predict(own, oth, None))
-        p_st = np.mean([m.predict_proba(Xs)[:, 1] for m in self.stack], axis=0)
+        if getattr(self, "_fast_gb", None) is not None:
+            p_gb = self._fast_gb.predict_proba1(Fp)
+            p_st = np.mean([m.predict_proba1(Xs) for m in self._fast_stack], axis=0)
+        else:
+            p_gb = self.gb.predict_proba(Fp)[:, 1]
+            p_st = np.mean([m.predict_proba(Xs)[:, 1] for m in self.stack], axis=0)
         p = 0.25 * p_lr + 0.25 * p_gb + 0.5 * p_st
         return np.clip(p, 0.005, 0.995)
 
