@@ -1,0 +1,7 @@
+data/
+*.joblib
+*.csv
+training/
+tests/
+__pycache__/
+.env
