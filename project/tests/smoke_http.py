@@ -15,6 +15,9 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+# не ходить через системный прокси (на Windows urllib берёт его из настроек ОС)
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+
 
 def post(url, body, raw=None):
     data = raw if raw is not None else json.dumps(body).encode()
