@@ -49,6 +49,20 @@ PORT=8000 docker compose -p bot -f compose.yaml --profile monitoring up -d --bui
 
 Порты меняются переменными `GRAFANA_PORT`, `PROMETHEUS_PORT`, `ALERTMANAGER_PORT`. Без `--profile monitoring` поднимаются только `api` и `redis`.
 
+## NVIDIA Triton (профиль `triton`)
+
+```bash
+PORT=8000 docker compose -p bot -f compose.yaml --profile triton up -d --build   # можно вместе с --profile monitoring
+curl localhost:8010/v2/models/bot_head        # Triton: метаданные модели
+curl localhost:8001/health                    # API, который считает модель через Triton
+```
+
+* `triton-export` (одноразовый): скачивает веса из S3, строит ONNX-граф числовой части ансамбля, сверяет его со sklearn и кладёт model repository (`bot_head/config.pbtxt`, `bot_head/1/model.onnx`) в volume `triton-models`.
+* `triton` — `nvcr.io/nvidia/tritonserver:24.10-py3`, бэкенд onnxruntime, 2 CPU-инстанса модели, GPU не нужен. Образ большой (~15 ГБ).
+* `api-triton` — тот же API на порту `TRITON_API_PORT` (8001) с `TRITON_URL=http://triton:8000`: признаки и TF-IDF считает сам и отправляет их Triton в разреженном виде (~15 КБ на запрос), Triton возвращает вероятности. Если Triton недоступен, ответ считается локально (метрика `triton_requests_total{result="fallback"}`, алерт `TritonFallback`).
+
+Основной `api` (порт `PORT`) от Triton не зависит — проверка грейдером идёт как раньше.
+
 ## Обучение
 
 Данные соревнования положите в `project/data/` (`train.json`, `ytrain.csv`, `test.json`, `ytest.csv`).
@@ -59,6 +73,7 @@ pip install -r training/requirements.txt
 python training/train.py --data data --out model.joblib --cv --submission submission.csv
 python training/build_reference.py --data data --model model.joblib --out monitoring/reference.json
 python training/export_onnx.py --model model.joblib --out model.onnx --data data   # ONNX + сверка с sklearn
+python -m app.onnx_export --model model.joblib --repo model_repository              # model repository для Triton
 aws s3 cp model.joblib s3://culab-student-files/users/<логин>/bot-detector/model.joblib --endpoint-url "$AWS_ENDPOINT_URL"
 ```
 
@@ -74,9 +89,9 @@ aws s3 cp model.joblib s3://culab-student-files/users/<логин>/bot-detector/
 
 ```bash
 pip install -r requirements-dev.lock
-pytest --cov=app --cov=training      # 74 теста, покрытие ~98%; реальные веса не нужны
+pytest --cov=app --cov=training      # 84 теста, покрытие ~98%; реальные веса не нужны
 ruff check .
 ```
 
 `.gitlab-ci.yml` (в корне репозитория): ruff, проверка compose / правил Prometheus / Alertmanager → pytest с порогом покрытия 80% →
-сборка и push образа в GitLab Registry → ручной деплой по SSH; по расписанию — экспорт весов из S3 в ONNX со сверкой.
+сборка и push образа в GitLab Registry → ручной деплой по SSH; по расписанию — экспорт весов из S3 в ONNX / model repository Triton со сверкой.

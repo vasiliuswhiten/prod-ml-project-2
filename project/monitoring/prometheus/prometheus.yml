@@ -14,6 +14,13 @@ scrape_configs:
   - job_name: api
     static_configs:
       - targets: ["api:8000"]
+  # профиль triton: второй API и метрики самого Triton (если не запущены — target просто down)
+  - job_name: api-triton
+    static_configs:
+      - targets: ["api-triton:8000"]
+  - job_name: triton
+    static_configs:
+      - targets: ["triton:8002"]
   - job_name: monitor
     static_configs:
       - targets: ["monitor:9101"]

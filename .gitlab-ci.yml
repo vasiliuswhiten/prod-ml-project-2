@@ -3,7 +3,7 @@
 #   test    — pytest + покрытие (порог 80%), отчёты JUnit/Cobertura в MR
 #   build   — сборка Docker-образа и push в GitLab Container Registry
 #   deploy  — ручной деплой по SSH на сервер (если заданы переменные DEPLOY_*)
-#   onnx    — экспорт модели из S3 в ONNX со сверкой (по расписанию или вручную)
+#   onnx    — экспорт модели из S3 в ONNX + model repository Triton со сверкой (по расписанию или вручную)
 
 stages: [lint, test, build, deploy]
 
@@ -42,7 +42,7 @@ compose-config:
   image: docker:27.3.1
   script:
     - cd project
-    - S3_BUCKET=x S3_MODEL_KEY=y docker compose -f compose.yaml --profile monitoring config -q
+    - S3_BUCKET=x S3_MODEL_KEY=y docker compose -f compose.yaml --profile monitoring --profile triton config -q
 
 prometheus-rules:
   stage: lint
@@ -139,7 +139,7 @@ onnx-export:
     - cd project
     - pip install -r requirements-dev.lock
     - python -m app.download
-    - python training/export_onnx.py --model "$MODEL_PATH" --out model.onnx | tee onnx_report.json
+    - python -m app.onnx_export --model "$MODEL_PATH" --repo model_repository | tee onnx_report.json
   artifacts:
     expire_in: 1 month
-    paths: [project/model.onnx, project/onnx_report.json]
+    paths: [project/model_repository, project/onnx_report.json]

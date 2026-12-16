@@ -117,6 +117,21 @@ class BotModel:
         p = 0.25 * p_lr + 0.25 * p_gb + 0.5 * p_st
         return np.clip(p, 0.005, 0.995)
 
+    def head_inputs(self, dialogs):
+        """Входы числовой «головы» ансамбля для ONNX / Triton.
+
+        TF-IDF передаётся разреженно (индекс, значение, номер строки): ~300 ненулевых на строку
+        вместо 100k плотных чисел. Словари TF-IDF у LR и текстовой LR совпадают (одни данные,
+        одни параметры), поэтому достаточно одного набора — это проверяется при экспорте.
+        """
+        own, oth, Fp = build_rows(dialogs)
+        X = self.text._X(own, oth, None, False)
+        row = np.repeat(np.arange(X.shape[0], dtype=np.int64), np.diff(X.indptr))
+        idx, val = X.indices.astype(np.int64), X.data.astype(np.float64)
+        if len(idx) == 0:  # пустые тензоры не все клиенты/серверы любят: нулевой вклад
+            idx, val, row = np.zeros(1, np.int64), np.zeros(1), np.zeros(1, np.int64)
+        return {"tfidf_idx": idx, "tfidf_val": val, "tfidf_row": row, "F": np.asarray(Fp, np.float64)}
+
     def predict_dialogs(self, dialogs):
         """Возвращает массив (n_dialogs, 2) — вероятность бота для участников 0 и 1."""
         return self.predict_rows(*build_rows(dialogs)).reshape(-1, 2)

@@ -30,6 +30,9 @@ MSG_CHARS = Histogram("message_length_chars", "Длина входящей ре�
                       buckets=(0, 5, 20, 50, 100, 200, 500, 1000, 3000, 10000))
 DIALOG_LEN = Histogram("dialog_messages", "Число реплик в истории на момент запроса",
                        buckets=(1, 2, 4, 8, 16, 32, 64, 128, 256))
+TRITON = Counter("triton_requests_total", "Запросы к Triton: ok или fallback на локальную модель", ["result"])
+TRITON_LATENCY = Histogram("triton_request_seconds", "Время запроса к Triton (без признаков)",
+                           buckets=(0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2))
 MODEL_LOADED = Gauge("model_loaded", "1, если модель загружена", multiprocess_mode="max")
 
 

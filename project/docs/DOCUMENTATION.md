@@ -84,21 +84,23 @@ project/
 │   ├── fastgb.py           # быстрый предиктор деревьев HistGB
 │   ├── download.py         # скачивание весов из S3 при старте
 │   ├── metrics.py          # метрики Prometheus (multiprocess)
+│   ├── onnx_export.py      # ONNX-граф числовой части ансамбля + model repository Triton
+│   ├── triton_client.py    # клиент Triton (KServe v2, бинарные тензоры) + fallback
 │   ├── drift.py            # PSI-дрейф признаков и предсказаний
 │   └── monitor.py          # сервис мониторинга: регулярный расчёт дрейфа + webhook алертов
 ├── training/
 │   ├── train.py            # обучение, CV, сабмит для Kaggle
 │   ├── build_reference.py  # эталонные распределения train для мониторинга
-│   ├── export_onnx.py      # конвертация модели в ONNX + сверка с sklearn
+│   ├── export_onnx.py      # CLI: ONNX + сверка с sklearn на train-диалогах
 │   └── requirements.txt    # pandas, onnx, onnxruntime
 ├── monitoring/
 │   ├── reference.json      # эталон для дрейфа (60 признаков + предсказания на train)
-│   ├── prometheus/         # prometheus.yml (scrape), alerts.yml (9 правил)
+│   ├── prometheus/         # prometheus.yml (scrape), alerts.yml (10 правил)
 │   ├── alertmanager/       # маршрут алертов → webhook монитора
 │   └── grafana/            # provisioning источника данных и дашборд bot-detector.json
 ├── tests/
 │   ├── conftest.py         # синтетические диалоги + маленькая модель (реальные веса не нужны)
-│   ├── test_*.py           # 74 юнит/интеграционных теста, покрытие ~98%
+│   ├── test_*.py           # 84 юнит/интеграционных теста, покрытие ~98%
 │   ├── test_api.py         # тест контракта через TestClient (память / fakeredis)
 │   ├── smoke_http.py       # тот же контракт по HTTP против поднятого стека
 │   └── stress_http.py      # нагрузочный тест по сценарию грейдера
@@ -125,6 +127,12 @@ project/
                  │          PSI(признаки, предсказания) vs monitoring/reference.json    │
                  │ grafana :3000 ◄── PromQL ── prometheus  (дашборд «Bot detector»)      │
                  └───────────────────────────────────────────────────────────────────────┘
+ ┌──────────────── профиль triton ───────────────────────────────────────────────────────┐
+ │ triton-export (один раз): S3 → model.joblib → ONNX → сверка → volume triton-models    │
+ │ triton :8010 nvcr.io/nvidia/tritonserver:24.10, onnxruntime, 2 CPU-инстанса bot_head  │
+ │ api-triton :8001 — признаки + TF-IDF локально, разреженный тензор → Triton → is_bot  │
+ │                    (Triton недоступен → локальный расчёт, алерт TritonFallback)       │
+ └───────────────────────────────────────────────────────────────────────────────────────┘
  CI/CD (GitLab): ruff + проверка конфигов → pytest (≥80% покрытия) → образ в Registry → деплой по SSH
                  по расписанию: веса из S3 → ONNX → сверка с sklearn → артефакт
 ```
@@ -277,7 +285,7 @@ python training/train.py --data data --out model.joblib --cv --submission submis
 
 ### 4.8 Тесты
 
-`pytest --cov=app --cov=training` — 74 теста, ~40 с, покрытие 98%. Реальные веса и данные не нужны: `conftest.py` генерирует синтетические диалоги (люди — короткие разговорные реплики, боты — вежливые шаблоны, иногда эхо) и за пару секунд обучает на них настоящий `BotModel`.
+`pytest --cov=app --cov=training` — 84 теста, ~40 с, покрытие 98%. Реальные веса и данные не нужны: `conftest.py` генерирует синтетические диалоги (люди — короткие разговорные реплики, боты — вежливые шаблоны, иногда эхо) и за пару секунд обучает на них настоящий `BotModel`.
 
 | Файл | Что проверяет |
 |---|---|
@@ -289,6 +297,7 @@ python training/train.py --data data --out model.joblib --cv --submission submis
 | `tests/test_download.py` | скачивание из S3 с ретраями (подменённый boto3), пропуск при наличии файла, код 1 после 10 неудач, нет мусорного `.tmp` |
 | `tests/test_api.py` | для памяти и fakeredis: `/health`; 13 видов некорректных запросов + битый JSON → 4xx; 40 диалогов дважды под разными uuid вперемешку с ретраями — ответы ретраев и итоговые вероятности копий совпадают; поздний ретрай старой реплики; `/metrics` (все метрики, 422, hit кеша); 503 при падении Redis / без модели; вытеснение LRU |
 | `tests/test_drift.py` | бины / PSI (≈0 на той же выборке, >0.5 при сдвиге), эталон переживает JSON, `compare` ловит дрейф, монитор берёт только «затихшие» диалоги, `run_once` выставляет метрики и пишет отчёт в Redis, ошибка считается, `notify` и Telegram, HTTP-ручки монитора |
+| `tests/test_triton.py` | model repository и `config.pbtxt`, несовместимые словари отклоняются, пустой текст; поддельный Triton-сервер (тот же протокол KServe v2, внутри onnxruntime): ответы = sklearn до 1e-6, keep-alive, JSON- и бинарный ответ, ошибка → `TritonError` → fallback, недоступный Triton, API в режиме Triton целиком |
 | `tests/test_training.py` | `train.py` целиком (CV + сабмит, пропущенный диалог → 0.5), `build_reference.py`, `export_onnx.py` (расхождение с sklearn < 1e-6) |
 | `tests/smoke_http.py` | то же по HTTP против поднятого стека: `post()`, `run_dialog()` (проигрывает диалог, проверяет ответы и ретраи), `main()` (health, 4xx, 16 параллельных потоков, сравнение копий, logloss на train-диалогах как санити-чек весов). Прокси отключён |
 | `tests/stress_http.py` | сценарий грейдера стресс-теста: `post()` (новое соединение, `connection: close`, таймаут 5 с), `play()` (проигрывает диалог, пишет задержки), `main()` — базовые ответы по 120 диалогам по одному, затем ступени 10/50/100 чатов по `--duration` секунд: ошибки, ответы > 5 с, p50/p95 против порогов 500/1500/3100 мс, совпадение итоговых вероятностей, `/health` после ступени |
@@ -329,6 +338,7 @@ python training/train.py --data data --out model.joblib --cv --submission submis
 | `High5xxRate` | доля 5xx > 1% 1 мин | в стресс-тесте 5xx недопустимы |
 | `High4xxRate` | доля 4xx на `/predict` > 20% 5 мин | клиент шлёт мусор / сломали контракт |
 | `LowCacheHitRate` | hit rate < 5% при трафике | кеш перестал работать |
+| `TritonFallback` | есть fallback-запросы 1 мин | `api-triton` не достучался до Triton и считает локально |
 | `DataDrift` | доля признаков с PSI > 0.2 больше 30% (окно ≥ 50 участников) | вход отличается от train |
 | `PredictionDrift` | PSI предсказаний > 0.2 (окно ≥ 50) | модель стала отвечать иначе — прокси концепт-дрейфа без разметки |
 | `DriftJobStale` | расчёт дрейфа не выполнялся > 15 мин | сломался регулярный процесс |
@@ -359,19 +369,21 @@ Alertmanager группирует по `alertname`, ждёт 10 с, повтор
 
 **Концепт-дрейф.** Настоящих меток онлайн нет, поэтому концепт-дрейф отслеживается косвенно — по сдвигу распределения и среднего предсказаний (`PredictionDrift`, панель «Средняя вероятность бота»). Когда появятся метки (например, раунды игры, где известен ответ), в тот же `compare` добавляется logloss на размеченном окне.
 
-### 4.12 ONNX — `training/export_onnx.py`
+### 4.12 ONNX — `app/onnx_export.py`, `training/export_onnx.py`
 
 | Объект | Что делает |
 |---|---|
-| `build_onnx(model)` | собирает **один** ONNX-граф всей числовой части ансамбля: две LogReg (`MatMul + Add + Sigmoid`), GB и 3 стекинг-бустинга (`TreeEnsembleRegressor` → `Sigmoid`), логит текстовой LR с клипом, перестановка логитов внутри пары (`Reshape` → `Slice` с шагом −1 → `Reshape`), `Concat`, блендинг 0.25/0.25/0.5 и клип [0.005, 0.995]. Всё в float64 |
+| `BotModel.head_inputs(dialogs)` | Python-часть: признаки и TF-IDF → входы графа. TF-IDF **разреженно**: `tfidf_idx`, `tfidf_val`, `tfidf_row` (~300 ненулевых на строку вместо 103 784 плотных чисел — ~15 КБ на запрос вместо 1.6 МБ), плюс `F [N, 120]`. Словари TF-IDF у обеих LR совпадают (одни данные, одни параметры) — передаётся один набор |
+| `check_compatible(model)` | проверяет, что словари и idf обеих LR совпадают, иначе отказ |
+| `build_onnx(model)` | собирает **один** ONNX-граф всей числовой части ансамбля: разреженное произведение на веса LR (`Gather` весов по индексам → `Mul` → `ScatterElements(reduction="add")` по строкам), числовая часть LR (`StandardScaler` как `Sub/Div` + `MatMul`), GB и 3 стекинг-бустинга (`TreeEnsembleRegressor` → `Sigmoid`), логит текстовой LR с клипом, перестановка логитов внутри пары (`Reshape` → `Slice` с шагом −1 → `Reshape`), `Concat`, блендинг 0.25/0.25/0.5 и клип [0.005, 0.995]. Всё в float64 |
 | `_trees(g, x, est)` | дерево sklearn → узлы ONNX: `BRANCH_LEQ` (как `x <= thr` в sklearn), `missing_go_to_left` → `nodes_missing_value_tracks_true`, пороги и веса листьев в double (`*_as_tensor`), базовый логит в `base_values` |
-| `onnx_inputs(model, dialogs)` | Python-часть: признаки и TF-IDF → входы `X_lr`, `X_text`, `F` |
 | `OnnxBotModel` | тот же интерфейс `predict_dialogs`, что у `BotModel`, но числа считает onnxruntime |
-| `export(model, path, dialogs)` | сохраняет `.onnx`, сверяет с sklearn (падает, если расхождение > 1e-6), меряет время |
+| `export(model, path, dialogs)` | пишет `.onnx.tmp`, сверяет с sklearn (падает, если расхождение > 1e-6), меряет время, атомарно переименовывает |
+| `triton_config()` / `write_repository()` / `main()` | model repository Triton: `bot_head/config.pbtxt` + `bot_head/1/model.onnx`; точка входа контейнера `triton-export` |
 
-Результат на реальных весах: 3.3 МБ, 400 диалогов train, **максимальное расхождение 6.7e-9**, ~4.7 мс на диалог.
+Результат на реальных весах: 3.3 МБ, 400 диалогов train, **максимальное расхождение 6.7e-9**, ~1.6 мс на диалог в onnxruntime. Проверено и на onnxruntime 1.19.2 — версии внутри Triton 24.10.
 
-Почему не `skl2onnx`: конвертер `HistGradientBoostingClassifier` в skl2onnx 1.18 падает на sklearn 1.5 (`missing_go_to_left` приходит как bool, а ONNX ждёт int), а логрегрессии и блендинг всё равно пришлось бы склеивать руками. Почему TF-IDF не в ONNX: `char_wb` (n-граммы внутри слов, дополненных пробелами) оператор `TfIdfVectorizer` один в один не воспроизводит — словарь разошёлся бы, и вероятности тоже. В продовом API ONNX не включён: FastHGB уже даёт ~6 мс, а ONNX — готовая основа для Triton.
+Почему не `skl2onnx`: конвертер `HistGradientBoostingClassifier` в skl2onnx 1.18 падает на sklearn 1.5 (`missing_go_to_left` приходит как bool, а ONNX ждёт int), а логрегрессии и блендинг всё равно пришлось бы склеивать руками. Почему TF-IDF не в ONNX: `char_wb` (n-граммы внутри слов, дополненных пробелами) оператор `TfIdfVectorizer` один в один не воспроизводит — словарь разошёлся бы, и вероятности тоже. В основном API ONNX не включён (FastHGB и так ~6 мс); ONNX-граф обслуживает Triton (4.14).
 
 ### 4.13 CI/CD — `.gitlab-ci.yml` (корень репозитория)
 
@@ -386,6 +398,21 @@ Alertmanager группирует по `alertname`, ждёт 10 с, повтор
 | deploy | `deploy` | вручную, если заданы `DEPLOY_HOST/USER/PATH/SSH_KEY`: по SSH `git checkout` нужного коммита, `docker compose --profile monitoring up -d --build`, ожидание `/health` |
 
 `workflow.rules` убирают дубли пайплайнов (ветка + MR).
+
+### 4.14 NVIDIA Triton — `app/triton_client.py`, профиль `triton`
+
+| Объект | Что делает |
+|---|---|
+| сервис `triton-export` | стадия `triton-export` Dockerfile (+onnx, onnxruntime): `app.download` → `app.onnx_export --repo /model_repository`. Граф строится из тех же весов S3 при каждом запуске — ONNX не может разойтись с joblib. Завершается кодом 0, Triton ждёт `service_completed_successfully` |
+| сервис `triton` | `tritonserver --model-repository=/models --strict-readiness=true`, бэкенд onnxruntime, `instance_group` 2 × CPU, `intra/inter_op_thread_count = 1`, `max_batch_size: 0` (у запросов разная длина разреженного тензора — динамический батчинг без паддинга невозможен). Healthcheck — HTTP `GET /v2/health/ready` средствами bash (без curl). Метрики Triton на `:8002` собирает Prometheus |
+| сервис `api-triton` | тот же образ API, `TRITON_URL=http://triton:8000`, порт 8001 |
+| `TritonClient` | KServe v2 по HTTP: `POST /v2/models/bot_head/infer`, тело = JSON-заголовок + сырые little-endian байты тензоров, длина заголовка в `Inference-Header-Content-Length`; ответ разбирается и в бинарном, и в JSON-виде. Keep-alive соединение на поток пула, одно переподключение при обрыве, таймаут 2 с. Без новых зависимостей (`http.client`) |
+| `TritonBotModel` | интерфейс `predict_dialogs` как у `BotModel`: `head_inputs` → Triton → `is_bot`. Любая ошибка → локальный расчёт тем же `BotModel` (метрика `triton_requests_total{result="fallback"}`, алерт `TritonFallback`) — сервис медленнее, но без 5xx. `wait_ready()` — на старте ждёт готовности модели до `TRITON_WAIT_SECONDS` |
+| `main.load()` | если задан `TRITON_URL`, оборачивает модель в `TritonBotModel` |
+
+Нагрузочный прогон в режиме Triton (3 воркера API, Triton заменён сервером с тем же протоколом и onnxruntime внутри): p95 **47 / 59 / 185 мс** на 10 / 50 / 100 чатах, 0 ошибок, 0 расхождений, 0 fallback. На дашборде — строка «NVIDIA Triton»: ok/fallback, время запроса со стороны API, инференсы/с и время compute/очереди внутри Triton.
+
+Почему Triton — отдельный API, а не основной: требование грейдера — `compose.yaml` поднимает сервис на `PORT` за разумное время; образ Triton ~15 ГБ, а GPU у грейдера нет, так что выигрыша по скорости на CPU нет. Отдельный профиль показывает MaaS-развёртывание через Triton, не рискуя базовой проверкой.
 
 **Переменные окружения**: `PORT`, `AWS_ENDPOINT_URL`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (от грейдера); `S3_BUCKET`, `S3_MODEL_KEY` (`.env`); `MODEL_PATH`, `REDIS_URL` (compose); `WORKERS`, `CACHE_SIZE`, `DIALOG_TTL_SECONDS` (опционально).
 
@@ -457,6 +484,14 @@ Alertmanager группирует по `alertname`, ждёт 10 с, повтор
 
 **Что регулярно запускается?** Сервис `monitor` — расчёт дрейфа каждые 5 минут (и алерт `DriftJobStale`, если он перестал работать); в GitLab — pipeline schedule с экспортом прод-весов в ONNX и сверкой.
 
+**Как устроен Triton у вас?** Числовую часть ансамбля (2 LR + GB + 3 стекинг-бустинга + блендинг) обслуживает Triton как ONNX-модель `bot_head`; признаки и TF-IDF — это «токенизация», её делает API и шлёт разреженный тензор (~15 КБ). Граф для Triton строится из весов S3 в init-контейнере и сверяется со sklearn, поэтому ответы через Triton совпадают с основным API до 1e-8.
+
+**Почему не python-бэкенд Triton с целым пайплайном?** Тогда в Triton уехал бы тот же pickle sklearn — ни переносимости, ни выигрыша. ONNX-бэкенд исполняет граф нативно, а TF-IDF char_wb в ONNX точно не выражается.
+
+**Почему без динамического батчинга?** Длина разреженного входа у каждого запроса своя; батчинг потребовал бы паддинга и смещений строк. При ~1.6 мс на запрос и 2 инстансах это не узкое место.
+
+**Что если Triton упал?** `api-triton` считает локально тем же `BotModel` (fallback), растёт `triton_requests_total{result="fallback"}`, срабатывает алерт `TritonFallback`.
+
 **Зачем ONNX, если в API его нет?** Переносимый формат без pickle и привязки к версии sklearn; основа для Triton. Сверка с sklearn до 1e-8 доказывает, что граф эквивалентен. В API оставлен FastHGB: он и так ~6 мс, а TF-IDF всё равно считается в Python.
 
 **Как тестируется без весов из S3?** `conftest.py` обучает настоящий `BotModel` на синтетических диалогах за пару секунд; boto3 и Redis подменяются.
@@ -485,6 +520,11 @@ python training/export_onnx.py --model model.joblib --out model.onnx --data data
 
 # стек с мониторингом: Grafana :3000, Prometheus :9090, Alertmanager :9093
 PORT=8000 docker compose -p bot -f compose.yaml --profile monitoring up -d --build
+
+# + Triton: Triton HTTP :8010, API через Triton :8001
+PORT=8000 docker compose -p bot -f compose.yaml --profile monitoring --profile triton up -d --build
+curl localhost:8010/v2/models/bot_head
+python tests/smoke_http.py --url http://localhost:8001 --data data
 
 # как грейдер
 PORT=8000 AWS_ENDPOINT_URL=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \

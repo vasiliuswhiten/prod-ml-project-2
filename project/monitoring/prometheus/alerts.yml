@@ -40,6 +40,13 @@ groups:
         annotations:
           summary: "Доля 4xx на /predict = {{ $value | humanizePercentage }}: клиенты шлют некорректные запросы"
 
+      - alert: TritonFallback
+        expr: sum(rate(triton_requests_total{result="fallback"}[1m])) > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "API не может достучаться до Triton и считает модель локально"
+
       - alert: LowCacheHitRate
         expr: |
           sum(rate(predict_cache_total{result="hit"}[10m])) / clamp_min(sum(rate(predict_cache_total[10m])), 1e-9) < 0.05

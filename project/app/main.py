@@ -17,6 +17,7 @@ from .storage import make_store
 
 log = logging.getLogger("uvicorn.error")
 MODEL_PATH = os.getenv("MODEL_PATH", "/models/model.joblib")
+TRITON_URL = os.getenv("TRITON_URL", "")
 
 app = FastAPI(title="Bot detector")
 state = {"model": None, "store": None}
@@ -68,10 +69,16 @@ class PredictResponse(BaseModel):
 @app.on_event("startup")
 def load():
     state["store"] = make_store()
-    state["model"] = joblib.load(MODEL_PATH).compile()
+    model = joblib.load(MODEL_PATH).compile()
+    if TRITON_URL:  # числовая часть ансамбля — в NVIDIA Triton, признаки и TF-IDF — здесь
+        from .triton_client import TritonBotModel, TritonClient
+        model = TritonBotModel(model, TritonClient(TRITON_URL, timeout=float(os.getenv("TRITON_TIMEOUT", "2"))))
+        if not model.wait_ready(float(os.getenv("TRITON_WAIT_SECONDS", "300"))):
+            log.warning("triton at %s is not ready, local fallback will be used", TRITON_URL)
+    state["model"] = model
     state["model"].predict_dialogs([[(0, "привет"), (1, "привет")]])  # прогрев
     metrics.MODEL_LOADED.set(1)
-    log.info("model loaded from %s", MODEL_PATH)
+    log.info("model loaded from %s (triton: %s)", MODEL_PATH, TRITON_URL or "off")
 
 
 @app.get("/health")

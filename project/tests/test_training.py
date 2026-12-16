@@ -67,4 +67,4 @@ def test_export_onnx(data_dir, model_path, tmp_path, dataset):
 
 def test_export_onnx_without_data(model_path, tmp_path):
     rep = export_onnx.main(["--model", model_path, "--out", str(tmp_path / "m.onnx"), "--data", str(tmp_path)])
-    assert rep["checked_dialogs"] == 1
+    assert rep["checked_dialogs"] == len(export_onnx.SAMPLE_DIALOGS)
