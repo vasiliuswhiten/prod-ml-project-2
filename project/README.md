@@ -34,17 +34,49 @@ curl -X POST localhost:8000/predict -H 'content-type: application/json' \
   -d '{"dialog_id":"d1","message_index":0,"participant_index":0,"text":"ну привет"}'
 ```
 
+## Мониторинг (профиль `monitoring`)
+
+```bash
+PORT=8000 docker compose -p bot -f compose.yaml --profile monitoring up -d --build
+```
+
+| Сервис | Адрес | Что делает |
+|---|---|---|
+| Grafana | http://localhost:3000 (admin/admin, просмотр без логина) | дашборд «Bot detector»: RPS, p50/p95/p99, 4xx/5xx, кеш, инференс, распределения входа и предсказаний, дрейф |
+| Prometheus | http://localhost:9090 | сбор метрик API (`/metrics`) и монитора, правила алертов `monitoring/prometheus/alerts.yml` |
+| Alertmanager | http://localhost:9093 | маршрутизация алертов → webhook монитора (лог + Telegram при `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`) |
+| monitor | :9101 внутри сети | раз в `DRIFT_INTERVAL_SECONDS` (300 с) считает PSI 60 признаков и предсказаний по завершённым диалогам из Redis относительно `monitoring/reference.json` |
+
+Порты меняются переменными `GRAFANA_PORT`, `PROMETHEUS_PORT`, `ALERTMANAGER_PORT`. Без `--profile monitoring` поднимаются только `api` и `redis`.
+
 ## Обучение
 
 Данные соревнования положите в `project/data/` (`train.json`, `ytrain.csv`, `test.json`, `ytest.csv`).
 
 ```bash
 cd project
-pip install -r requirements.txt pandas
+pip install -r training/requirements.txt
 python training/train.py --data data --out model.joblib --cv --submission submission.csv
+python training/build_reference.py --data data --model model.joblib --out monitoring/reference.json
+python training/export_onnx.py --model model.joblib --out model.onnx --data data   # ONNX + сверка с sklearn
 aws s3 cp model.joblib s3://culab-student-files/users/<логин>/bot-detector/model.joblib --endpoint-url "$AWS_ENDPOINT_URL"
 ```
 
 Версии `numpy` / `scipy` / `scikit-learn` при обучении должны совпадать с `requirements.txt`, иначе pickle может не загрузиться.
 
-Тесты контракта: `MODEL_PATH=model.joblib DATA=data python tests/test_api.py`.
+## Зависимости
+
+* `requirements.txt` — прямые зависимости сервиса; `requirements.lock` — полный список с транзитивными (ставится в Docker).
+* `training/requirements.txt` — обучение и ONNX; `requirements-dev.txt` / `requirements-dev.lock` — тесты и линтер.
+* Образы: `python:3.12.8-slim`, `redis:7.4.1-alpine`, `prom/prometheus:v2.55.1`, `prom/alertmanager:v0.27.0`, `grafana/grafana:11.3.1`.
+
+## Тесты и CI
+
+```bash
+pip install -r requirements-dev.lock
+pytest --cov=app --cov=training      # 74 теста, покрытие ~98%; реальные веса не нужны
+ruff check .
+```
+
+`.gitlab-ci.yml` (в корне репозитория): ruff, проверка compose / правил Prometheus / Alertmanager → pytest с порогом покрытия 80% →
+сборка и push образа в GitLab Registry → ручной деплой по SSH; по расписанию — экспорт весов из S3 в ONNX со сверкой.

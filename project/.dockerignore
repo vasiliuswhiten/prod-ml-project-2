@@ -5,3 +5,8 @@ training/
 tests/
 __pycache__/
 .env
+*.onnx
+.pytest_cache/
+.coverage
+coverage.xml
+report.xml

@@ -2,15 +2,17 @@ import hashlib
 import json
 import logging
 import os
+import time
 from collections import OrderedDict
 from threading import Lock
-from typing import List, Literal
+from typing import List
 
 import joblib
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
+from . import metrics
 from .storage import make_store
 
 log = logging.getLogger("uvicorn.error")
@@ -48,7 +50,7 @@ class PredictRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
     dialog_id: StrictStr = Field(min_length=1, max_length=64)
     message_index: StrictInt = Field(ge=0)
-    participant_index: Literal[0, 1]
+    participant_index: StrictInt = Field(ge=0, le=1)  # StrictInt: true/false и "1" -> 422
     text: StrictStr = Field(max_length=100_000)
 
 
@@ -68,6 +70,7 @@ def load():
     state["store"] = make_store()
     state["model"] = joblib.load(MODEL_PATH).compile()
     state["model"].predict_dialogs([[(0, "привет"), (1, "привет")]])  # прогрев
+    metrics.MODEL_LOADED.set(1)
     log.info("model loaded from %s", MODEL_PATH)
 
 
@@ -78,7 +81,7 @@ def health():
     try:
         state["store"].ping()
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(503, f"store unavailable: {e}")
+        raise HTTPException(503, f"store unavailable: {e}") from e
     return {"status": "ok"}
 
 
@@ -89,14 +92,40 @@ def _predict(req: PredictRequest) -> PredictResponse:
     key = hashlib.sha1(json.dumps(msgs, ensure_ascii=False).encode()).digest()
     probs = cache.get(key)
     if probs is None:
+        metrics.CACHE.labels("miss").inc()
+        t = time.perf_counter()
         probs = state["model"].predict_dialogs([msgs])[0]
+        metrics.INFERENCE.observe(time.perf_counter() - t)
         cache.put(key, probs)
+    else:
+        metrics.CACHE.labels("hit").inc()
     written = sorted({p for p, _ in msgs})
+    metrics.observe_request(req.text, len(msgs), [float(probs[p]) for p in written])
     return PredictResponse(
         dialog_id=req.dialog_id,
         message_index=req.message_index,
         predictions=[Prediction(participant_index=p, is_bot=round(float(probs[p]), 6)) for p in written],
     )
+
+
+@app.middleware("http")
+async def http_metrics(request: Request, call_next):
+    t = time.perf_counter()
+    status = 500
+    try:
+        resp = await call_next(request)
+        status = resp.status_code
+        return resp
+    finally:
+        h = metrics.handler_label(request.url.path)
+        metrics.REQUESTS.labels(h, str(status)).inc()
+        metrics.LATENCY.labels(h).observe(time.perf_counter() - t)
+
+
+@app.get("/metrics")
+def prometheus_metrics():
+    body, ctype = metrics.render()
+    return Response(body, media_type=ctype)
 
 
 @app.post("/predict", response_model=PredictResponse)

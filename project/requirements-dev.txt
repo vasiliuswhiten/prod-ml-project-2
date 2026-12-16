@@ -1,0 +1,7 @@
+# тесты и линтер (CI)
+-r training/requirements.txt
+pytest==8.3.4
+pytest-cov==6.0.0
+httpx==0.28.1
+fakeredis==2.26.2
+ruff==0.8.4

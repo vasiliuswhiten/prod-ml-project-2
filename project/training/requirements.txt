@@ -1,0 +1,6 @@
+# обучение, построение эталона для мониторинга, экспорт в ONNX (поверх ../requirements.txt)
+-r ../requirements.txt
+pandas==2.2.3
+onnx==1.17.0
+onnxruntime==1.20.1
+protobuf==5.29.1

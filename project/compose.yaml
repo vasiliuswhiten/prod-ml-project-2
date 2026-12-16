@@ -1,16 +1,24 @@
+# Базовый запуск (API + Redis):
+#   PORT=8000 docker compose -p bot -f compose.yaml up -d --build
+# Вместе с мониторингом (Prometheus, Alertmanager, Grafana, сервис дрейфа):
+#   PORT=8000 docker compose -p bot -f compose.yaml --profile monitoring up -d --build
+
+x-s3-env: &s3-env
+  AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+  S3_BUCKET: ${S3_BUCKET}
+  S3_MODEL_KEY: ${S3_MODEL_KEY}
+  MODEL_PATH: /models/model.joblib
+  REDIS_URL: redis://redis:6379/0
+
 services:
   api:
     build: .
     ports:
       - "${PORT:-8000}:8000"
     environment:
-      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-      S3_BUCKET: ${S3_BUCKET}
-      S3_MODEL_KEY: ${S3_MODEL_KEY}
-      MODEL_PATH: /models/model.joblib
-      REDIS_URL: redis://redis:6379/0
+      <<: *s3-env
       WORKERS: ${WORKERS:-}
     depends_on:
       redis:
@@ -24,7 +32,7 @@ services:
       start_period: 30s
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.1-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "volatile-lru"]
     restart: unless-stopped
     healthcheck:
@@ -32,3 +40,59 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+
+  # ---------- мониторинг (профиль monitoring) ----------
+  monitor:
+    profiles: ["monitoring"]
+    build: .  # тот же образ, что у api (слои берутся из кеша)
+    # PROMETHEUS_MULTIPROC_DIR из Dockerfile нужен только воркерам uvicorn: у монитора один процесс
+    command: ["sh", "-c", "python -m app.download && exec env -u PROMETHEUS_MULTIPROC_DIR python -m app.monitor"]
+    environment:
+      <<: *s3-env
+      DRIFT_INTERVAL_SECONDS: ${DRIFT_INTERVAL_SECONDS:-300}
+      DRIFT_IDLE_SECONDS: ${DRIFT_IDLE_SECONDS:-60}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v2.55.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    restart: unless-stopped
+
+  alertmanager:
+    profiles: ["monitoring"]
+    image: prom/alertmanager:v0.27.0
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes:
+      - ./monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "${ALERTMANAGER_PORT:-9093}:9093"
+    restart: unless-stopped
+
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/bot-detector.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped

@@ -45,6 +45,17 @@ def msg_stats(t: str) -> list:
 
 
 N_STATS = 14
+STAT_NAMES = ["log_len", "log_words", "upper_share", "punct_share", "lat_share", "cyr_share", "digit_share",
+              "emoji_share", "has_newline", "starts_upper", "ends_punct", "is_empty", "has_markdown", "has_paren"]
+# имена 60 признаков participant_features (используются мониторингом дрейфа)
+FEATURE_NAMES = (
+    ["log_n_own", "log_n_oth", "starts_dialog", "own_share"]
+    + [f"{s}_{agg}" for agg in ("mean", "max", "min") for s in STAT_NAMES]
+    + ["echo_share", "contains_prev_share", "doubled_share", "self_repeat_share", "eq_any_oth_share",
+       "consecutive_share", "echo_cnt", "doubled_cnt", "jaccard_prev_mean", "jaccard_prev_max",
+       "len_ratio_mean", "no_prev"]
+    + ["oth_botwords_share", "oth_botwords_cnt"]
+)
 
 
 def clip_msgs(msgs):

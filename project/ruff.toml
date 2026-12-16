@@ -1,0 +1,11 @@
+line-length = 120
+target-version = "py312"
+exclude = ["data"]
+
+[lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["B008", "B905", "E731"]
+
+[lint.per-file-ignores]
+# в нагрузочном тесте замыкания создаются и дожидаются внутри одной итерации цикла
+"tests/stress_http.py" = ["B023"]

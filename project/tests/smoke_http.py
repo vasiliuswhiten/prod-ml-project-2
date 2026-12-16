@@ -88,7 +88,8 @@ def main():
         lab = {(r["dialog_id"], int(r["participant_index"])): int(r["is_bot"]) for r in csv.DictReader(open(ypath))}
         ll = [-(lab[(d, p)] * math.log(q) + (1 - lab[(d, p)]) * math.log(1 - q))
               for d, (x, _) in finals.items() for p, q in x.items()]
-        print(f"logloss on {len(finals)} train dialogs (модель их видела, оценка оптимистичная): {sum(ll) / len(ll):.4f}")
+        print(f"logloss on {len(finals)} train dialogs (модель их видела, оценка оптимистичная): "
+              f"{sum(ll) / len(ll):.4f}")
     print("ALL OK")
 
 

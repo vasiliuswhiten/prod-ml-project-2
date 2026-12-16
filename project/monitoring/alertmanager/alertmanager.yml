@@ -1,0 +1,13 @@
+route:
+  receiver: monitor-webhook
+  group_by: ["alertname"]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+
+receivers:
+  - name: monitor-webhook
+    webhook_configs:
+      # сервис monitor пишет оповещение в лог и пересылает в Telegram (если заданы TELEGRAM_*)
+      - url: http://monitor:9101/alerts
+        send_resolved: true
