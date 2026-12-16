@@ -23,6 +23,9 @@ workflow:
 default:
   image: python:3.12.8-slim
   interruptible: true
+  # только свой project runner (зарегистрирован с этим тегом и без untagged-задач):
+  # наши задачи не уходят на чужие раннеры, а наш раннер не берёт чужие задачи
+  tags: [bot-detector]
 
 .pip-cache:
   cache:
@@ -84,10 +87,13 @@ build-image:
   variables:
     DOCKER_TLS_CERTDIR: "/certs"
   script:
-    - docker build -t "$IMAGE:$CI_COMMIT_SHORT_SHA" project
-    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-    - docker push "$IMAGE:$CI_COMMIT_SHORT_SHA"
+    - docker build -t "bot-detector-api:$CI_COMMIT_SHORT_SHA" project
     - |
+      # Container Registry может быть выключен в проекте — тогда только сборка
+      if [ -z "$CI_REGISTRY" ]; then echo "Container Registry disabled, skip push"; exit 0; fi
+      echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+      docker tag "bot-detector-api:$CI_COMMIT_SHORT_SHA" "$IMAGE:$CI_COMMIT_SHORT_SHA"
+      docker push "$IMAGE:$CI_COMMIT_SHORT_SHA"
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
         docker tag "$IMAGE:$CI_COMMIT_SHORT_SHA" "$IMAGE:latest" && docker push "$IMAGE:latest"
       fi

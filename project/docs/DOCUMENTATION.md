@@ -400,6 +400,8 @@ Alertmanager группирует по `alertname`, ждёт 10 с, повтор
 
 `workflow.rules` убирают дубли пайплайнов (ветка + MR).
 
+**Раннер.** Свой project runner (`gitlab/gitlab-runner:v17.6.0` в Docker, executor `docker`, `privileged` для docker-in-docker в `build-image`). Зарегистрирован с тегом `bot-detector` и без untagged-задач, а в `.gitlab-ci.yml` у всех задач `default.tags: [bot-detector]`: наши задачи идут только на наш раннер, а он не трогает чужие (например, задачи проверки курса). Push в Container Registry пропускается, если реестр в проекте выключен. Переменные CI/CD: `AWS_ENDPOINT_URL`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (masked) для `onnx-export`; `DEPLOY_*` — для деплоя. Расписание: Build → Pipeline schedules, `0 4 * * *`, ветка `project`.
+
 ### 4.14 NVIDIA Triton — `app/triton_client.py`, профиль `triton`
 
 | Объект | Что делает |
