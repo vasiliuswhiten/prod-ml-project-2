@@ -25,7 +25,13 @@ class MemoryStore:
 class RedisStore:
     def __init__(self, url):
         import redis
-        self.r = redis.Redis.from_url(url, socket_timeout=5, socket_connect_timeout=5)
+        from redis.backoff import ExponentialBackoff
+        from redis.exceptions import ConnectionError, TimeoutError
+        from redis.retry import Retry
+        # обрыв соединения / таймаут -> до 3 повторов; HSETNX идемпотентен, повтор безопасен
+        self.r = redis.Redis.from_url(url, socket_timeout=5, socket_connect_timeout=5,
+                                      retry=Retry(ExponentialBackoff(cap=1, base=0.05), 3),
+                                      retry_on_error=[ConnectionError, TimeoutError])
 
     def ping(self):
         return self.r.ping()

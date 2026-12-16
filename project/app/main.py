@@ -10,7 +10,8 @@ from typing import List
 import joblib
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
 from . import metrics
 from .storage import make_store
@@ -53,6 +54,19 @@ class PredictRequest(BaseModel):
     message_index: StrictInt = Field(ge=0)
     participant_index: StrictInt = Field(ge=0, le=1)  # StrictInt: true/false и "1" -> 422
     text: StrictStr = Field(max_length=100_000)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _clean_surrogates(cls, v):
+        """Одиночные суррогаты (эмодзи, обрезанный по UTF-16, как делает JS) валидны в JSON, но pydantic
+        их не принимает, а ответ 422 с ними не кодировался в UTF-8 -> 500. Заменяем их на U+FFFD."""
+        if not isinstance(v, str):
+            return v  # тип проверит StrictStr
+        try:
+            v.encode("utf-8")
+            return v
+        except UnicodeEncodeError:
+            return v.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
 class Prediction(BaseModel):
@@ -101,9 +115,14 @@ def _predict(req: PredictRequest) -> PredictResponse:
     if probs is None:
         metrics.CACHE.labels("miss").inc()
         t = time.perf_counter()
-        probs = state["model"].predict_dialogs([msgs])[0]
-        metrics.INFERENCE.observe(time.perf_counter() - t)
-        cache.put(key, probs)
+        try:
+            probs = state["model"].predict_dialogs([msgs])[0]
+            metrics.INFERENCE.observe(time.perf_counter() - t)
+            cache.put(key, probs)
+        except Exception:  # noqa: BLE001 — не отдаём 500 на неожиданном входе; ответ детерминирован
+            log.exception("model failed on dialog %s, answering 0.5", req.dialog_id)
+            metrics.MODEL_ERRORS.inc()
+            probs = [0.5, 0.5]
     else:
         metrics.CACHE.labels("hit").inc()
     written = sorted({p for p, _ in msgs})
@@ -113,6 +132,14 @@ def _predict(req: PredictRequest) -> PredictResponse:
         message_index=req.message_index,
         predictions=[Prediction(participant_index=p, is_bot=round(float(probs[p]), 6)) for p in written],
     )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    """422 с ASCII-экранированием: во входе могут быть символы, которые не кодируются в UTF-8
+    (одиночные суррогаты в dialog_id и т.п.) — стандартный обработчик падал на них с 500."""
+    body = json.dumps({"detail": exc.errors()}, ensure_ascii=True, default=str)
+    return Response(body, status_code=422, media_type="application/json")
 
 
 @app.middleware("http")

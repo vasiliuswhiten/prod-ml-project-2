@@ -23,6 +23,12 @@ groups:
         annotations:
           summary: "p95 времени ответа /predict = {{ $value | humanizeDuration }} (порог 500 мс)"
 
+      - alert: ModelErrors
+        expr: sum(increase(model_errors_total[5m])) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Модель упала на входе и ответила 0.5 ({{ $value }} раз за 5 мин) — смотреть логи api"
+
       - alert: High5xxRate
         expr: |
           sum(rate(http_requests_total{status=~"5.."}[1m])) / clamp_min(sum(rate(http_requests_total[1m])), 1e-9) > 0.01

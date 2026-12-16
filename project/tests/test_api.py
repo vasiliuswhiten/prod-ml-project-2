@@ -136,3 +136,36 @@ def test_lru_eviction():
     assert c.get("a") == 1  # a стал свежим
     c.put("c", 3)
     assert c.get("b") is None and c.get("a") == 1 and c.get("c") == 3
+
+
+@pytest.mark.parametrize("text", ["\ud83d", "a\udc00b", "ok 😀", "﻿BOM", "\x00", "🙂" * 500])
+def test_any_unicode_200(client, text):
+    """«Любой Unicode»: в т.ч. одиночные суррогаты из обрезанных по UTF-16 эмодзи."""
+    body = {"dialog_id": "u" + str(abs(hash(text))), "message_index": 0, "participant_index": 0, "text": text}
+    r = client.post("/predict", content=json.dumps(body), headers={"content-type": "application/json"})
+    assert r.status_code == 200, r.text
+    again = client.post("/predict", content=json.dumps(body), headers={"content-type": "application/json"})
+    assert again.json() == r.json()
+
+
+@pytest.mark.parametrize("field", ["dialog_id", "participant_index", "message_index"])
+def test_surrogates_in_other_fields_4xx(client, field):
+    body = {"dialog_id": "s", "message_index": 0, "participant_index": 0, "text": "x", field: "\ud83d"}
+    r = client.post("/predict", content=json.dumps(body), headers={"content-type": "application/json"})
+    assert r.status_code == 422 and "detail" in r.json()
+
+
+def test_text_unchanged_without_surrogates():
+    for t in ["﻿BOM", "обычный текст", "🙂", ""]:
+        assert main.PredictRequest(dialog_id="x", message_index=0, participant_index=0, text=t).text == t
+    assert main.PredictRequest(dialog_id="x", message_index=0, participant_index=0, text="a\ud83db").text == "a�b"
+
+
+def test_model_error_answers_half(client, monkeypatch):
+    def boom(dialogs):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(main.state["model"], "predict_dialogs", boom)
+    r = client.post("/predict", json={"dialog_id": "err", "message_index": 0, "participant_index": 1, "text": "x"})
+    assert r.status_code == 200
+    assert r.json()["predictions"] == [{"participant_index": 1, "is_bot": 0.5}]
+    assert "model_errors_total" in client.get("/metrics").text
